@@ -1,0 +1,10 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -DPEVIEW_BUILD_EXAMPLES=ON
+      - run: cmake --build build --config Release
+      - run: .\build\Release\peview-dump.exe C:\Windows\System32\ntdll.dll
