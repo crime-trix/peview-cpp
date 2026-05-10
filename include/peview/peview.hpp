@@ -86,6 +86,13 @@ struct import_symbol {
     bool by_ordinal = false;
 };
 
+struct tls_info {
+    std::uint32_t raw_data_start_rva = 0;
+    std::uint32_t raw_data_end_rva = 0;
+    std::uint32_t index_rva = 0;
+    std::vector<std::uint64_t> callback_rvas;
+};
+
 class image {
 public:
     explicit image(std::span<const std::byte> bytes) : bytes_(bytes) {}
@@ -155,6 +162,16 @@ public:
 
     [[nodiscard]] bool is_64() const noexcept { return is_64_; }
     [[nodiscard]] std::span<const section> sections() const noexcept { return sections_; }
+    [[nodiscard]] std::uint64_t image_base() const noexcept
+    {
+        if (is_64_) {
+            const auto* optional = as<IMAGE_OPTIONAL_HEADER64>(optional_offset_);
+            return optional ? optional->ImageBase : 0;
+        }
+
+        const auto* optional = as<IMAGE_OPTIONAL_HEADER32>(optional_offset_);
+        return optional ? optional->ImageBase : 0;
+    }
 
     [[nodiscard]] expected<std::vector<export_symbol>> exports() const
     {
@@ -274,6 +291,42 @@ public:
         return result;
     }
 
+    [[nodiscard]] expected<tls_info> tls() const
+    {
+        const auto dir = directory(IMAGE_DIRECTORY_ENTRY_TLS);
+        if (!dir || dir->VirtualAddress == 0 || dir->Size == 0) {
+            return error_code::missing_directory;
+        }
+
+        const auto tls_offset = rva_to_offset(dir->VirtualAddress);
+        if (!tls_offset) {
+            return error_code::out_of_bounds;
+        }
+
+        tls_info info;
+        if (is_64_) {
+            if (!fits<IMAGE_TLS_DIRECTORY64>(*tls_offset)) {
+                return error_code::out_of_bounds;
+            }
+
+            const auto* tls_dir = as<IMAGE_TLS_DIRECTORY64>(*tls_offset);
+            info.raw_data_start_rva = va_to_rva(tls_dir->StartAddressOfRawData).value_or(0);
+            info.raw_data_end_rva = va_to_rva(tls_dir->EndAddressOfRawData).value_or(0);
+            info.index_rva = va_to_rva(tls_dir->AddressOfIndex).value_or(0);
+            return read_tls_callbacks<std::uint64_t>(tls_dir->AddressOfCallBacks, info);
+        }
+
+        if (!fits<IMAGE_TLS_DIRECTORY32>(*tls_offset)) {
+            return error_code::out_of_bounds;
+        }
+
+        const auto* tls_dir = as<IMAGE_TLS_DIRECTORY32>(*tls_offset);
+        info.raw_data_start_rva = va_to_rva(tls_dir->StartAddressOfRawData).value_or(0);
+        info.raw_data_end_rva = va_to_rva(tls_dir->EndAddressOfRawData).value_or(0);
+        info.index_rva = va_to_rva(tls_dir->AddressOfIndex).value_or(0);
+        return read_tls_callbacks<std::uint32_t>(tls_dir->AddressOfCallBacks, info);
+    }
+
 private:
     template <class T>
     [[nodiscard]] bool fits(std::size_t offset, std::size_t count = 1) const noexcept
@@ -316,6 +369,54 @@ private:
         }
 
         return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<std::uint32_t> va_to_rva(std::uint64_t va) const noexcept
+    {
+        const auto base = image_base();
+        if (!base || va < base || va - base > UINT32_MAX) {
+            return std::nullopt;
+        }
+        return static_cast<std::uint32_t>(va - base);
+    }
+
+    template <class T>
+    [[nodiscard]] expected<tls_info> read_tls_callbacks(std::uint64_t callbacks_va, tls_info info) const
+    {
+        if (!callbacks_va) {
+            return info;
+        }
+
+        const auto callbacks_rva = va_to_rva(callbacks_va);
+        if (!callbacks_rva) {
+            return error_code::out_of_bounds;
+        }
+
+        auto callbacks_offset = rva_to_offset(*callbacks_rva);
+        if (!callbacks_offset) {
+            return error_code::out_of_bounds;
+        }
+
+        for (;;) {
+            if (!fits<T>(*callbacks_offset)) {
+                return error_code::out_of_bounds;
+            }
+
+            const auto callback_va = static_cast<std::uint64_t>(*as<T>(*callbacks_offset));
+            if (!callback_va) {
+                break;
+            }
+
+            const auto callback_rva = va_to_rva(callback_va);
+            if (!callback_rva) {
+                return error_code::out_of_bounds;
+            }
+
+            info.callback_rvas.push_back(*callback_rva);
+            *callbacks_offset += sizeof(T);
+        }
+
+        return info;
     }
 
     [[nodiscard]] std::optional<std::string> string_from_rva(std::uint32_t rva) const

@@ -40,4 +40,11 @@ int main(int argc, char** argv)
     if (const auto imports = image.imports()) {
         std::cout << "imports: " << imports->size() << '\n';
     }
+
+    if (const auto tls = image.tls()) {
+        std::cout << "tls callbacks: " << tls->callback_rvas.size() << '\n';
+        for (const auto rva : tls->callback_rvas) {
+            std::cout << "  callback rva=0x" << std::hex << rva << std::dec << '\n';
+        }
+    }
 }

@@ -4,7 +4,7 @@
 
 [![ci](https://github.com/crime-trix/peview-cpp/actions/workflows/ci.yml/badge.svg)](https://github.com/crime-trix/peview-cpp/actions/workflows/ci.yml)
 
-It reads sections, exports, forwarded exports, and imports from a byte span. The parser is deliberately boring: every RVA translation and table walk goes through bounds checks.
+It reads sections, exports, forwarded exports, imports, and TLS callback metadata from a byte span. The parser is deliberately boring: every RVA translation and table walk goes through bounds checks.
 
 ```cpp
 std::vector<char> raw = read_file("ntdll.dll");
